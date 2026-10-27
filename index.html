@@ -1107,8 +1107,8 @@ footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line);
 </div>
 
 <script>
-const APP_VERSION = 'v2026.10.25.1';
-const APP_VERSION_NAME = '保存データの再開・新規開始を修正';
+const APP_VERSION = 'v2026.10.27.1';
+const APP_VERSION_NAME = '既存記事IDを保持して追加・更新';
 
 // =====================================================================
 // PRICING TABLE (USD per 1M tokens) — Verified May 2026 (ai.google.dev)
@@ -5349,7 +5349,9 @@ function repairMapRecord(record, idx, fallbackDate = '', fallbackEdition = 'morn
   const prefix = `${date}_${edition}_`;
   const savedNo = String(out.gid || '').startsWith(prefix) ? Number(String(out.gid).slice(prefix.length)) : 0;
   if (Number.isSafeInteger(savedNo) && savedNo > 0) out.no = savedNo;
-  out.gid = `${prefix}${out.no}`;
+  // The ID also links figures/audio. Correcting an edition must not replace it.
+  const existingGid = String(out.gid || '').trim();
+  out.gid = /^\d{1,2}\/\d{1,2}_[a-z]+_[1-9]\d*$/.test(existingGid) ? existingGid : `${prefix}${out.no}`;
   return out;
 }
 

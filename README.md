@@ -1,3 +1,9 @@
+# 既存記事IDの維持（v2026.10.27.1）
+
+- 日付・版を修正した既存記事も、読み込み・追加・JSON保存時に有効な既存gidを維持します。
+- 新規記事には従来どおり日付・版・番号でIDを付与します。図解・音声との紐付けを保ち、既存記事の欠落判定を防ぎます。
+- 検証: `node --test tests/test-stable-article-id.mjs tests/test-session-restore.mjs tests/test-viewpoint-classification.mjs`。
+
 # 保存・再開の修正（v2026.10.25.1）
 
 - 「続きから再開」で保存済みの記事・スキーマ・手動バッチの進捗を復元し、抽出結果へ自動移動する。
