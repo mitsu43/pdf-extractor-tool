@@ -14,7 +14,7 @@ function context(){
 }
 test('inline JavaScript parses and classification dependencies are local to GitHub Pages project',()=>{
   for(const m of html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/gi))if(!/src=|type="module"/.test(m[1]))new vm.Script(m[2]);
-  assert.ok(html.includes('./article-classification.js?v=20261024-3'));
+  assert.ok(html.includes('./article-classification.js?v=20261102-1'));
   assert.ok(!html.includes('../article-classification.js'));
   const master=JSON.parse(fs.readFileSync(new URL('../classification-master.json',import.meta.url),'utf8'));
   assert.deepEqual(master.groups.flatMap(g=>g.themes.map(t=>t.code+' '+t.name)),api.currentValues);

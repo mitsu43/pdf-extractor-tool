@@ -13,7 +13,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="jszip.min.js"></script>
 <link rel="stylesheet" href="./article-classification.css?v=20261024-3">
-<script src="./article-classification.js?v=20261024-3"></script>
+<script src="./article-classification.js?v=20261102-1"></script>
 <style>
 :root {
   --paper: #f7f3ea;
@@ -2899,7 +2899,7 @@ function updateArticleClassification(index,key,value){
 function classificationEditor(article,index){
   if(!usesArticleClassification())return '';
   const selected=ArticleClassification.get(article).code;
-  return `<div class="classification-editor"><label>分類<select data-classification-index="${index}" aria-label="記事${index+1}の分類"><option value="">未分類（選択してください）</option>${ArticleClassification.groups.map(g=>`<optgroup label="${g.id}. ${g.name}">${g.items.map(i=>`<option value="${escapeHtml(i.value)}" ${selected===i.code?'selected':''}>${escapeHtml(i.value)}</option>`).join('')}</optgroup>`).join('')}</select></label><label>着眼点（30〜90文字程度）<textarea data-classification-reason-index="${index}" maxlength="200" aria-label="記事${index+1}の分類理由">${escapeHtml(article['分類理由']||'')}</textarea></label></div>`;
+  return `<div class="classification-editor"><label>分類<select data-classification-index="${index}" aria-label="記事${index+1}の分類"><option value="">未分類（選択してください）</option>${ArticleClassification.groups.map(g=>`<optgroup label="${g.id}. ${g.name}">${g.items.map(i=>`<option value="${escapeHtml(i.value)}" ${selected===i.code?'selected':''}>${escapeHtml(i.label||i.value)}</option>`).join('')}</optgroup>`).join('')}</select></label><label>着眼点（30〜90文字程度）<textarea data-classification-reason-index="${index}" maxlength="200" aria-label="記事${index+1}の分類理由">${escapeHtml(article['分類理由']||'')}</textarea></label></div>`;
 }
 
 function buildSchemaDescription(fields) {
