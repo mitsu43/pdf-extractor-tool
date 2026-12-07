@@ -1107,8 +1107,8 @@ footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line);
 </div>
 
 <script>
-const APP_VERSION = 'v2026.10.27.1';
-const APP_VERSION_NAME = '既存記事IDを保持して追加・更新';
+const APP_VERSION = 'v2026.12.07.1';
+const APP_VERSION_NAME = 'PDF読み取りの再試行に対応';
 
 // =====================================================================
 // PRICING TABLE (USD per 1M tokens) — Verified May 2026 (ai.google.dev)
@@ -2320,7 +2320,9 @@ if(!isIpadEnv){
   if(hint) hint.textContent = 'タップしてPDFを選択';
 }
 fileInput.addEventListener('change', (e) => {
-  if (e.target.files[0]) handleFile(e.target.files[0]);
+  const file = e.target.files[0];
+  e.target.value = ''; // Allow selecting the same file again after a read error.
+  if (file) handleFile(file);
 });
 
 async function handleFile(file) {
@@ -2343,11 +2345,30 @@ async function handleFile(file) {
     const proceed = confirm(`⚠ このPDFは ${sizeMB} MB と大きく、iPadのメモリを圧迫する可能性があります。\n\n対策:\n・小さいバッチサイズ（3〜5）で実行する\n・Macで「写真」アプリのPDFは画像が高解像度なので、可能なら別アプリで圧縮する\n\nこのまま続行しますか？`);
     if (!proceed) return;
   }
+  let bytes;
   try {
-    const ab = await file.arrayBuffer();
+    try {
+      bytes = await file.arrayBuffer();
+    } catch (err) {
+      if (err.name !== 'NotReadableError') throw err;
+      await new Promise(resolve => setTimeout(resolve, 400));
+      bytes = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsArrayBuffer(file);
+      });
+    }
+  } catch (err) {
+    alert('PDF「' + file.name + '」を読み取れませんでした。保存やダウンロードが完了したことを確認し、アップロード欄をクリックして同じPDFを選び直してください。外付けディスクやクラウド上のファイルの場合は、端末の「ダウンロード」にコピーして選び直してください。');
+    return;
+  }
+  try {
+    // Keep a readable copy for splitting even if the original becomes unavailable.
+    const snapshot = new File([bytes], file.name, { type: 'application/pdf', lastModified: file.lastModified });
     // disableAutoFetch + disableStream: load only what we need, when we need it
     const pdf = await pdfjsLib.getDocument({
-      data: ab,
+      data: bytes,
       disableAutoFetch: true,
       disableStream: true,
     }).promise;
@@ -2355,7 +2376,7 @@ async function handleFile(file) {
       if (typeof pdf.destroy==='function')await pdf.destroy();
       throw new Error('保存時とPDFのページ数が異なります。同じPDFを選択してください。保存済み記事は保持しています。');
     }
-    state.pdfFile = file;
+    state.pdfFile = snapshot;
     state.pdfDoc = pdf;
     state.pdfPageCount = pdf.numPages;
     state.pageImageCache = new Map();
