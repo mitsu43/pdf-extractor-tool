@@ -617,6 +617,7 @@ footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line);
   #dropzone::after { content: '（タップしてPDFを選択）'; display: block; font-size: 12px; color: #999; margin-top: 6px; }
 }
 </style>
+<style>#choukanDownload[hidden]{display:none}</style>
 </head>
 <body>
 <div class="container">
@@ -696,6 +697,9 @@ footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line);
   </div>
   <input type="file" id="fileInput" accept=".pdf,application/pdf" hidden>
   <button type="button" id="drivePdfPicker" class="btn btn-secondary btn-sm">Google DriveのPDFを選ぶ</button>
+  <button type="button" id="choukanPick" class="btn btn-secondary btn-sm">JSON 朝刊チェック</button>
+  <input type="file" id="choukanInput" accept=".pdf,application/pdf" hidden>
+  <a id="choukanDownload" class="btn btn-secondary btn-sm" hidden>朝刊チェックJSONを保存</a>
   <span id="drivePdfStatus" role="status" aria-live="polite"></span>
 </section>
 
@@ -1109,8 +1113,8 @@ footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line);
 </div>
 
 <script>
-const APP_VERSION = 'v2026.12.07.2';
-const APP_VERSION_NAME = 'Google DriveのPDF読み込みに対応';
+const APP_VERSION = 'v2026.12.07.3';
+const APP_VERSION_NAME = 'JSON 朝刊チェック対応';
 
 // =====================================================================
 // PRICING TABLE (USD per 1M tokens) — Verified May 2026 (ai.google.dev)
@@ -2349,9 +2353,16 @@ fileInput.addEventListener('change', (e) => {
   if (file) handleFile(file);
 });
 
-async function handleFile(source, hasHandle = false) {
+$('choukanPick').onclick = () => { $('choukanInput').value = ''; $('choukanInput').click(); };
+$('choukanInput').onchange = e => { if (e.target.files[0]) handleFile(e.target.files[0], false, true); };
+async function handleFile(source, hasHandle = false, choukan = false) {
   const selection = ++pdfSelection;
   const filename = source.name;
+  choukan ||= /^(?:choukan-check[_-]|朝刊チェック)/i.test(filename);
+  const downloadLink = $('choukanDownload');
+  if (downloadLink.hasAttribute('href')) URL.revokeObjectURL(downloadLink.href);
+  downloadLink.removeAttribute('href');
+  downloadLink.hidden = true;
   driveStatus.textContent = '';
   // A desktop picker handle can reopen the Drive file after its local copy changes.
   // On iPad the Files picker supplies a File directly.
@@ -2361,11 +2372,11 @@ async function handleFile(source, hasHandle = false) {
     return;
   }
   const nikkeiLike = /^\d{8}[merp]\.pdf$/i.test(file.name);
-  if (state.preset === 'nikkei' && !nikkeiLike) {
+  if (!choukan && state.preset === 'nikkei' && !nikkeiLike) {
     alert('日経新聞PDFのファイル名は、日本時間の日付8桁 + 版種で指定してください。\n例: 20260917m.pdf / 20260917e.pdf / 20260917r.pdf');
     return;
   }
-  if (state.restoredSession?.pdfName && file.name !== state.restoredSession.pdfName) {
+  if (!choukan && state.restoredSession?.pdfName && file.name !== state.restoredSession.pdfName) {
     alert('再開するには、保存時と同じPDF「'+state.restoredSession.pdfName+'」を選択してください。別のPDFで始める場合はリセットしてください。保存済み記事は保持しています。');
     return;
   }
@@ -2403,7 +2414,7 @@ async function handleFile(source, hasHandle = false) {
   driveStatus.textContent = '';
   try {
     // Keep a readable copy for splitting even if the original becomes unavailable.
-    const snapshot = new File([bytes], file.name, { type: 'application/pdf', lastModified: file.lastModified });
+    const snapshot = choukan ? null : new File([bytes], file.name, { type: 'application/pdf', lastModified: file.lastModified });
     // disableAutoFetch + disableStream: load only what we need, when we need it
     const pdf = await pdfjsLib.getDocument({
       data: bytes,
@@ -2411,6 +2422,21 @@ async function handleFile(source, hasHandle = false) {
       disableStream: true,
     }).promise;
     if (selection !== pdfSelection) { await pdf.destroy(); return; }
+    if (choukan) {
+      try {
+        const {extractReport} = await import('./choukan-check.js');
+        const active = () => selection === pdfSelection;
+        const result = await extractReport(pdf, filename, active, msg => { if (active()) driveStatus.textContent = msg; });
+        if (!active()) return;
+        downloadLink.href = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], {type:'application/json'}));
+        downloadLink.download = result.date ? 'briefing_' + result.date + '.json' : filename.replace(/\.pdf$/i,'') + '.json';
+        downloadLink.hidden = false;
+        driveStatus.textContent = result.pages.length + 'ページを抽出しました。JSONを保存できます。';
+      } catch (err) {
+        if (selection === pdfSelection) driveStatus.textContent = '朝刊チェックの抽出を完了できませんでした。' + err.message;
+      } finally { await pdf.destroy(); }
+      return;
+    }
     if (state.restoredSession?.pdfPageCount && Number(state.restoredSession.pdfPageCount)!==pdf.numPages) {
       if (typeof pdf.destroy==='function')await pdf.destroy();
       throw new Error('保存時とPDFのページ数が異なります。同じPDFを選択してください。保存済み記事は保持しています。');

@@ -1,0 +1,6 @@
+Browser OCR assets used by JSON 朝刊チェック
+tesseract.js 5.1.1 and tesseract.js-core 5.1.0 (Apache-2.0). Distribution notices and licenses are included.
+Japanese and English LSTM language data from the 4.0.0_best_int distribution in @tesseract.js-data/jpn and @tesseract.js-data/eng 1.0.0. The Tesseract trained models are distributed under Apache-2.0 (LICENSE-core).
+https://github.com/naptha/tesseract.js
+https://github.com/naptha/tesseract.js-core
+https://github.com/naptha/tessdata
