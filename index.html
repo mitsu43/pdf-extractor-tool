@@ -693,8 +693,10 @@ footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line);
     <div class="dz-icon">＋</div>
     <div class="dz-text">PDFファイルをここにドロップ<br>または クリックして選択</div>
     <div class="dz-sub">日経新聞PDFの場合、ファイル名末尾 (m/e/r/p) から版種を自動判定</div>
-    <input type="file" id="fileInput" accept=".pdf,application/pdf" hidden>
   </div>
+  <input type="file" id="fileInput" accept=".pdf,application/pdf" hidden>
+  <button type="button" id="drivePdfPicker" class="btn btn-secondary btn-sm">Google DriveのPDFを選ぶ</button>
+  <span id="drivePdfStatus" role="status" aria-live="polite"></span>
 </section>
 
 <!-- ============ STEP 3: 抽出スキーマ ============ -->
@@ -1107,8 +1109,8 @@ footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line);
 </div>
 
 <script>
-const APP_VERSION = 'v2026.12.07.1';
-const APP_VERSION_NAME = 'PDF読み取りの再試行に対応';
+const APP_VERSION = 'v2026.12.07.2';
+const APP_VERSION_NAME = 'Google DriveのPDF読み込みに対応';
 
 // =====================================================================
 // PRICING TABLE (USD per 1M tokens) — Verified May 2026 (ai.google.dev)
@@ -2305,7 +2307,30 @@ const dropzone = $('dropzone');
 const fileInput = $('fileInput');
 const isIpadEnv = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-dropzone.addEventListener('click', () => fileInput.click());
+const driveStatus = $('drivePdfStatus');
+let pdfSelection = 0;
+function openPdfInput() {
+  fileInput.value = '';
+  fileInput.click();
+}
+dropzone.addEventListener('click', openPdfInput);
+$('drivePdfPicker').addEventListener('click', async () => {
+  if (isIpadEnv || !window.showOpenFilePicker) {
+    driveStatus.textContent = '「ブラウズ」からGoogle DriveのPDFを選んでください。';
+    openPdfInput();
+    return;
+  }
+  try {
+    const [handle] = await window.showOpenFilePicker({id:'drive-pdf',types:[{
+      description:'PDF',accept:{'application/pdf':['.pdf']}
+    }]});
+    await handleFile(handle, true);
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      driveStatus.textContent = '上のアップロード欄をクリックしてGoogle DriveのPDFを選んでください。';
+    }
+  }
+});
 if(!isIpadEnv){
   dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('drag'); });
   dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag'));
@@ -2321,12 +2346,17 @@ if(!isIpadEnv){
 }
 fileInput.addEventListener('change', (e) => {
   const file = e.target.files[0];
-  e.target.value = ''; // Allow selecting the same file again after a read error.
   if (file) handleFile(file);
 });
 
-async function handleFile(file) {
-  if (!file.type.includes('pdf') && !file.name.toLowerCase().endsWith('.pdf')) {
+async function handleFile(source, hasHandle = false) {
+  const selection = ++pdfSelection;
+  const filename = source.name;
+  driveStatus.textContent = '';
+  // A desktop picker handle can reopen the Drive file after its local copy changes.
+  // On iPad the Files picker supplies a File directly.
+  let file = source;
+  if (!(file.type || '').includes('pdf') && !filename.toLowerCase().endsWith('.pdf')) {
     alert('PDFファイルを選択してください');
     return;
   }
@@ -2339,30 +2369,38 @@ async function handleFile(file) {
     alert('再開するには、保存時と同じPDF「'+state.restoredSession.pdfName+'」を選択してください。別のPDFで始める場合はリセットしてください。保存済み記事は保持しています。');
     return;
   }
-  // Warn for very large PDFs (>30MB) — iPad Safari may struggle
-  if (file.size > 30 * 1024 * 1024) {
-    const sizeMB = (file.size / 1024 / 1024).toFixed(1);
-    const proceed = confirm(`⚠ このPDFは ${sizeMB} MB と大きく、iPadのメモリを圧迫する可能性があります。\n\n対策:\n・小さいバッチサイズ（3〜5）で実行する\n・Macで「写真」アプリのPDFは画像が高解像度なので、可能なら別アプリで圧縮する\n\nこのまま続行しますか？`);
-    if (!proceed) return;
-  }
   let bytes;
-  try {
+  let sizeConfirmed = false;
+  const delays = [0, 400, 1000, 2000, 4000, 8000, 15000];
+  for (const [attempt, delay] of delays.entries()) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (selection !== pdfSelection) return;
     try {
-      bytes = await file.arrayBuffer();
-    } catch (err) {
-      if (err.name !== 'NotReadableError') throw err;
-      await new Promise(resolve => setTimeout(resolve, 400));
-      bytes = await new Promise((resolve, reject) => {
+      driveStatus.textContent = attempt ? 'PDFの読み込みを再試行しています（' + attempt + '/6）…' : 'PDFを読み込んでいます…';
+      file = hasHandle ? await source.getFile() : source;
+      if (selection !== pdfSelection) return;
+      if (!sizeConfirmed && file.size > 30 * 1024 * 1024) {
+        sizeConfirmed = confirm('このPDFは ' + (file.size / 1024 / 1024).toFixed(1) + ' MB です。読み込みを続けますか？');
+        if (!sizeConfirmed) { driveStatus.textContent = ''; return; }
+      }
+      if (attempt === 0) bytes = await file.arrayBuffer();
+      else bytes = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
         reader.onerror = () => reject(reader.error);
         reader.readAsArrayBuffer(file);
       });
+      if (!bytes.byteLength) throw new DOMException('Empty file', 'NotReadableError');
+      break;
+    } catch (err) {
+      if (selection !== pdfSelection) return;
+      if (['NotReadableError', 'NotFoundError'].includes(err.name) && attempt < delays.length - 1) continue;
+      driveStatus.textContent = '「' + filename + '」を読み取れません。Google Driveで保存・同期が完了し、PDFを開けることを確認して、同じファイルを選び直してください。';
+      return;
     }
-  } catch (err) {
-    alert('PDF「' + file.name + '」を読み取れませんでした。保存やダウンロードが完了したことを確認し、アップロード欄をクリックして同じPDFを選び直してください。外付けディスクやクラウド上のファイルの場合は、端末の「ダウンロード」にコピーして選び直してください。');
-    return;
   }
+  if (selection !== pdfSelection) return;
+  driveStatus.textContent = '';
   try {
     // Keep a readable copy for splitting even if the original becomes unavailable.
     const snapshot = new File([bytes], file.name, { type: 'application/pdf', lastModified: file.lastModified });
@@ -2372,6 +2410,7 @@ async function handleFile(file) {
       disableAutoFetch: true,
       disableStream: true,
     }).promise;
+    if (selection !== pdfSelection) { await pdf.destroy(); return; }
     if (state.restoredSession?.pdfPageCount && Number(state.restoredSession.pdfPageCount)!==pdf.numPages) {
       if (typeof pdf.destroy==='function')await pdf.destroy();
       throw new Error('保存時とPDFのページ数が異なります。同じPDFを選択してください。保存済み記事は保持しています。');
@@ -2381,7 +2420,7 @@ async function handleFile(file) {
     state.pdfPageCount = pdf.numPages;
     state.pageImageCache = new Map();
   } catch (err) {
-    alert('PDFの解析に失敗: ' + err.message);
+    if (selection === pdfSelection) alert('PDFの解析に失敗: ' + err.message);
     return;
   }
   renderPdfInfo();
