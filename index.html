@@ -1113,7 +1113,7 @@ footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line);
 </div>
 
 <script>
-const APP_VERSION = 'v2026.12.07.3';
+const APP_VERSION = 'v2026.12.07.4';
 const APP_VERSION_NAME = 'JSON 朝刊チェック対応';
 
 // =====================================================================
@@ -2424,7 +2424,7 @@ async function handleFile(source, hasHandle = false, choukan = false) {
     if (selection !== pdfSelection) { await pdf.destroy(); return; }
     if (choukan) {
       try {
-        const {extractReport} = await import('./choukan-check.js');
+        const {extractReport} = await import('./choukan-check.js?v=20261207-4');
         const active = () => selection === pdfSelection;
         const result = await extractReport(pdf, filename, active, msg => { if (active()) driveStatus.textContent = msg; });
         if (!active()) return;

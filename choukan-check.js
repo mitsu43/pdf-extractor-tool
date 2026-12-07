@@ -31,10 +31,21 @@ function tableRows(image, lines) {
   const dark=(x,y)=>data[4*(y*w+x)]<244;
   const left=Math.floor(w*.08),right=Math.ceil(w*.92);
   const ys=[];
+  function hasOuterRule(center,y){
+    for(let x=Math.floor(center-w*.004);x<=center+w*.004;x++){
+      const i=4*(y*w+x);
+      if(data[i]>185 && data[i]<236 && Math.abs(data[i]-data[i+2])<3)return true;
+    }
+    return false;
+  }
+  let verticalRun=0;
   for(let y=0;y<h;y++) {
     let hits=0;
     for(let x=left;x<right;x+=4) if(dark(x,y)) hits++;
-    if(hits>(right-left)/4*.97) ys.push(y);
+    const sides=hasOuterRule(w*.082,y) && hasOuterRule(w*.918,y);
+    // A row split by a physical page break can lack a bottom horizontal rule.
+    if(hits>(right-left)/4*.97 || (!sides && verticalRun>h*.012)) ys.push(y);
+    verticalRun=sides?verticalRun+1:0;
   }
   const edges=groups(ys), rows=[];
   for(let i=1;i<edges.length;i++) {
@@ -160,31 +171,31 @@ export async function extractReport(pdf, filename, active, status) {
         let line='';
         for(const item of text.items){if(!item.str && !item.hasEOL)continue;line+=item.str||'';if(item.hasEOL){if(line.trim())record.blocks.push({text:line.trim()});line='';}}
         if(line.trim())record.blocks.push({text:line.trim()});
-      } else {
-        if(!worker){
-          const lib=await loadEngine();
-          worker=await lib.createWorker('jpn+eng',1,{workerPath:new URL('worker.min.js',assets).href,
-            corePath:new URL('tesseract-core-lstm.wasm.js',assets).href,langPath:assets.href,workerBlobURL:false});
-        }
-        const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
-        const ctx=canvas.getContext('2d',{willReadFrequently:true});
-        try {
-          await page.render({canvasContext:ctx,viewport}).promise;
-          const {data}=await worker.recognize(canvas);
-          record.method='ocr';
-          for(const block of data.blocks || []){
-            if(block.text.trim())record.blocks.push({text:block.text.trim(),confidence:Math.round(block.confidence),
-              bounds:box([block.bbox.x0,block.bbox.y0,block.bbox.x1,block.bbox.y1],w,h)});
-          }
-          const image=ctx.getImageData(0,0,w,h);
-          const pageText=readable(data.text);
-          if (/各紙社説/.test(pageText)) editorialSection=true;
-          if (/収集ステータス/.test(pageText)) editorialSection=false;
-          if (editorialSection) record.editorials=readEditorials(data.lines || [],links,w,h);
-          record.table_rows=tableRows(image,data.lines || []);
-          record.ranked_topics=await rankedTopics(worker,image,data.lines || [],links);
-        } finally {canvas.width=canvas.height=0;}
       }
+      if(!worker){
+        const lib=await loadEngine();
+        worker=await lib.createWorker('jpn+eng',1,{workerPath:new URL('worker.min.js',assets).href,
+          corePath:new URL('tesseract-core-lstm.wasm.js',assets).href,langPath:assets.href,workerBlobURL:false});
+      }
+      const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});
+      try {
+        await page.render({canvasContext:ctx,viewport}).promise;
+        const {data}=await worker.recognize(canvas);
+        const hasNativeText=record.blocks.length>0;
+        record.method=hasNativeText?'pdf_text+layout_ocr':'ocr';
+        for(const block of hasNativeText?[]:(data.blocks || [])){
+          if(block.text.trim())record.blocks.push({text:block.text.trim(),confidence:Math.round(block.confidence),
+            bounds:box([block.bbox.x0,block.bbox.y0,block.bbox.x1,block.bbox.y1],w,h)});
+        }
+        const image=ctx.getImageData(0,0,w,h);
+        const pageText=readable(data.text);
+        if (/各紙社説/.test(pageText)) editorialSection=true;
+        if (/収集ステータス/.test(pageText)) editorialSection=false;
+        if (editorialSection) record.editorials=await readEditorials(worker,canvas,image,links);
+        record.table_rows=tableRows(image,data.lines || []);
+        record.ranked_topics=await rankedTopics(worker,image,data.lines || [],links);
+      } finally {canvas.width=canvas.height=0;}
       if(!record.blocks.length)record.warning='文字を取得できませんでした。原本で確認してください。';
       result.pages.push(record);
       page.cleanup();
@@ -198,26 +209,51 @@ function readable(value='') {
     .replace(/(?<=[\d]) +(?=[点年月日時分件])/g,'').trim();
 }
 
-function readEditorials(lines, links, width, height){
+async function readEditorials(worker, canvas, image, links){
+  const {width:w,height:h,data}=image;
+  const publishers={'asahi.com':'朝日新聞','mainichi.jp':'毎日新聞','sankei.com':'産経新聞','tokyo-np.co.jp':'東京新聞','nikkei.com':'日本経済新聞','yomiuri.co.jp':'読売新聞'};
   const items=[];
-  for(const half of [0,1]){
-    const inColumn=links.filter(l=>(l.bounds[0]<.5?0:1)===half).sort((a,b)=>a.bounds[1]-b.bounds[1]);
-    let start=0;
-    for(const link of inColumn){
-      const parts=[];
-      for(const line of lines){
-        const words=line.words.filter(({bbox:b})=>{
-          const y=(b.y0+b.y1)/2/height;
-          return ((b.x0+b.x1)/2/width<.5?0:1)===half && y>start && y<link.bounds[1];
-        });
-        if(words.length)parts.push(readable(words.map(w=>w.text).join(' ')));
+  for(const link of links){
+    const column=link.bounds[0]<.5 ? 0 : 1;
+    const left=Math.floor(w*(column ? .520 : .096)),right=Math.floor(w*(column ? .91 : .484));
+    const end=Math.floor(link.bounds[1]*h);
+    let top=end-1;
+    for(;top>0;top--){
+      let dark=0,samples=0;
+      for(let x=left;x<right;x+=5){
+        const i=4*(top*w+x);samples++;
+        if(data[i]>=160 && data[i]<249 && Math.abs(data[i]-data[i+2])<5)dark++;
       }
-      start=link.bounds[3];
-      const i=parts.findIndex(t=>t.length<35 && /新聞/.test(t));
-      if(i<0 || !parts[i+1])continue;
-      const paper=parts[i].match(/^(.{1,12}?新聞)/)?.[1];
-      if(paper)items.push({paper,title:parts[i+1],summary:parts.slice(i+2).join('\n'),source_url:link.url});
+      if(dark>samples*.96)break;
     }
+    const rows=[];
+    for(let y=top+1;y<end;y++){
+      let ink=0;
+      // Ignore the stance badge at the right edge of the newspaper-name line.
+      for(let x=left;x<right-w*.10;x+=2){
+        const i=4*(y*w+x);
+        if(Math.max(data[i],data[i+1],data[i+2])<155)ink++;
+      }
+      if(ink>1)rows.push(y);
+    }
+    const bands=groups(rows).filter(([a,b])=>b-a>h*.003);
+    if(bands.length<3)continue;
+    const titleStart=bands[1][0];
+    let last=bands[1];
+    for(const band of bands.slice(2)){
+      if(band[0]-last[1]>h*.0085 || band[1]-band[0]<(bands[1][1]-titleStart)*.84)break;
+      last=band;
+    }
+    const crop=(y,bottom)=>({left,top:y,width:right-left,height:Math.max(1,bottom-y)});
+    async function read(region){
+      const {data:r}=await worker.recognize(canvas,{rectangle:region,tessedit_pageseg_mode:'6'});
+      return readable(r.text).replace(/\n/g,'');
+    }
+    const host=new URL(link.url).hostname.replace(/^www\./,'');
+    const paper=publishers[host] || await read({...crop(bands[0][0]-2,bands[0][1]+3),width:Math.floor(w*.19)});
+    const title=await read(crop(titleStart-2,last[1]+3));
+    const summary=await read(crop(last[1]+4,end-1));
+    if(title)items.push({paper,title,summary,source_url:link.url});
   }
   return items;
 }
@@ -240,13 +276,13 @@ function asBriefing(report) {
     for(const row of page.table_rows){
       const cells=row.cells.map(c=>readable(c).trim());
       if(fronts && cells.length===2 && cells[1] && !/紙名/.test(cells[0])){
-        const name=cells[0].split(/\d{4}[/-]|未更新/)[0].trim().replace(/\s*\n\s*/g,' ');
-        if(!name)continue;
+        const name=cells[0].split(/版日付|\d{4}[/-]|未更新/)[0].trim().replace(/\s*\n\s*/g,' ');
+        if(!name || /当日版ではない|分析対象外/.test(name))continue;
         if(/^(?:日本経済|朝日|毎日|産経|日経|読売|東京)新聞$/.test(name)){
           domestic.push({paper:name,headline:cells[1],source_page:page.page});
         }else{
           const title=cells[1].split('\n'), orig=title.findIndex((t,i)=>i>0 && /^[A-Za-z"“‘']/.test(t) && !/[ぁ-んァ-ン一-龯]/.test(t));
-          overseas.push({paper:name,edition_date:cells[0].match(/\d{4}\/\d{2}\/\d{2}/)?.[0]||null,
+          overseas.push({paper:name,excluded:/分析対象外|当日版ではない/.test(cells[0]),edition_date:cells[0].match(/\d{4}\/\d{2}\/\d{2}/)?.[0]||null,
             headline_ja:(orig<0?title:title.slice(0,orig)).join(' '),headline_orig:orig<0?null:title.slice(orig).join(' '),source_page:page.page});
         }
       }
